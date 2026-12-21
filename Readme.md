@@ -45,9 +45,10 @@
 
 ## About this fork
 
-This fork adds full-quality media downloads on top of FeurStagram (tested on Instagram `459.1.0.56.68`, `arm64-v8a`; patch-compatible with `458.0.0.58.163`).
+This fork adds full-quality media downloads and runtime colour themes on top of FeurStagram (tested on Instagram `459.1.0.56.68`, `arm64-v8a`; patch-compatible with `458.0.0.58.163`).
 
 ### Extra features
+- **Settings → App → Theme**: runtime-switchable colour themes (*Default, AMOLED Black, Purple, Gold, Pink, Green, Ocean Blue, Crimson Red*) with WCAG-verified contrast across dark and light modes, live settings preview, fast relaunch without clearing media caches, and separate toggles for **Tint default DM bubbles**, **Pure black background (AMOLED)**, **Vivid tinted background**, **Tint active icons**, **Tint story rings** (keeps Close Friends green), **Tint notification badges** (keeps destructive actions red), and **Tint like heart**.
 - **Posts & Carousels** (Home, Profile, Explore): 1-tap download button next to Save, long-press carousel picker (current slide or all), and `⋯ → Download`.
 - **Stories & Highlights**: 1-tap download button on other accounts' stories/highlights and a **Download** tile on your own; long-press to download all items in the tray.
 - **Reels**: `⋯ → Download` (highest-quality DASH video muxed with audio).

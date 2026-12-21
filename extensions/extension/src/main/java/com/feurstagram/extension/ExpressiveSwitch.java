@@ -94,7 +94,9 @@ final class ExpressiveSwitch extends CompoundButton {
         float centerX = left + (16f + 20f * offset) * scale;
         paint.setStyle(Paint.Style.FILL);
         if (press > 0f || isFocused()) {
-            paint.setColor(Color.argb((int) (31f * Math.max(press, isFocused() ? 1f : 0f)), 255, 255, 255));
+            int halo = Settings.ON_SURFACE;
+            paint.setColor(Color.argb((int) (31f * Math.max(press, isFocused() ? 1f : 0f)),
+                    Color.red(halo), Color.green(halo), Color.blue(halo)));
             canvas.drawCircle(centerX, centerY, 20f * scale, paint);
         }
         float diameter = 16f + 8f * position;
@@ -107,7 +109,11 @@ final class ExpressiveSwitch extends CompoundButton {
             paint.setStrokeWidth(2f * scale);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(Color.argb((int) (255f * position), 255, 255, 255));
+            // Match the checked track accent so the check stays high-contrast
+            // against both dark thumbs (Gold/AMOLED) and white thumbs (Purple/Pink).
+            int checkColor = Settings.PRIMARY;
+            paint.setColor(Color.argb((int) (255f * position),
+                    Color.red(checkColor), Color.green(checkColor), Color.blue(checkColor)));
             check.reset();
             check.moveTo(centerX - 4f * scale, centerY);
             check.lineTo(centerX - scale, centerY + 3f * scale);

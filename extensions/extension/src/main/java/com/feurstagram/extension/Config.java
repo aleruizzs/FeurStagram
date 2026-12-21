@@ -24,6 +24,13 @@ public final class Config {
     private static boolean sNeedsRestart;
 
     /**
+     * Set when only a visual theme option changes in this session. Unlike content
+     * blocks (which must wipe prefetched Room DBs), a theme switch can relaunch
+     * cleanly in under a second without discarding cached media.
+     */
+    private static boolean sNeedsFastRestart;
+
+    /**
      * Snapshot of every block_* toggle captured when the settings page opens.
      * The permanent lock only freezes surfaces that were already blocked at this
      * snapshot, so a mis-toggle made during the current session can still be
@@ -138,13 +145,13 @@ public final class Config {
 
     static void putString(String key, String value) {
         SharedPreferences prefs = prefs();
-        if (prefs != null) prefs.edit().putString(key, value).apply();
+        if (prefs != null) prefs.edit().putString(key, value).commit();
     }
 
     /** A plain boolean write, outside the permanent lock's surface rules. */
     static void putBoolean(String key, boolean value) {
         SharedPreferences prefs = prefs();
-        if (prefs != null) prefs.edit().putBoolean(key, value).apply();
+        if (prefs != null) prefs.edit().putBoolean(key, value).commit();
     }
 
     public static void setBlocked(String key, boolean value) {
@@ -221,6 +228,64 @@ public final class Config {
 
     /** Whether Instagram is drawn in grayscale ({@link Grayscale}). Off by default; not a surface. */
     public static boolean isGrayscale() { return getBlocked("grayscale", false); }
+
+    /** Selected theme preset id ({@link Themes}). Defaults to "default"; outside the permanent lock. */
+    public static String getThemePreset() {
+        String stored = getString("theme_preset", Themes.PRESET_DEFAULT);
+        return stored == null ? Themes.PRESET_DEFAULT : stored;
+    }
+
+    public static void setThemePreset(String preset) {
+        if (preset == null) preset = Themes.PRESET_DEFAULT;
+        putString("theme_preset", preset);
+    }
+
+    /** Whether dark mode uses pure #000000 OLED surfaces under a colour theme. Off by default. */
+    public static boolean isThemeAmoledBg() { return getBlocked("theme_amoled_bg", false); }
+
+    public static void setThemeAmoledBg(boolean enabled) {
+        putBoolean("theme_amoled_bg", enabled);
+        if (enabled) putBoolean("theme_vivid_bg", false);
+    }
+
+    /** Whether dark mode uses richer, higher-chroma tinted backgrounds (mutually exclusive with AMOLED). */
+    public static boolean isThemeVividBg() {
+        return !isThemeAmoledBg() && getBlocked("theme_vivid_bg", false);
+    }
+
+    public static void setThemeVividBg(boolean enabled) {
+        putBoolean("theme_vivid_bg", enabled);
+        if (enabled) putBoolean("theme_amoled_bg", false);
+    }
+
+    /**
+     * Whether default outgoing DM bubbles adopt the active theme's accent.
+     * On by default whenever a custom theme is selected; custom per-chat themes
+     * are always left untouched.
+     */
+    public static boolean isThemeDmBubblesEnabled() { return getBlocked("theme_dm_bubbles", true); }
+
+    public static void setThemeDmBubblesEnabled(boolean enabled) { putBoolean("theme_dm_bubbles", enabled); }
+
+    /** Whether active nav bar, header, and profile tab icons take the theme's accent. Off by default. */
+    public static boolean isThemeActiveIcons() { return getBlocked("theme_active_icons", false); }
+
+    public static void setThemeActiveIcons(boolean enabled) { putBoolean("theme_active_icons", enabled); }
+
+    /** Whether unseen default story rings adopt a theme gradient (Close Friends stays green). Off by default. */
+    public static boolean isThemeStoryRings() { return getBlocked("theme_story_rings", false); }
+
+    public static void setThemeStoryRings(boolean enabled) { putBoolean("theme_story_rings", enabled); }
+
+    /** Whether notification dots and unread count badges adopt the theme's accent. Off by default. */
+    public static boolean isThemeNotifBadges() { return getBlocked("theme_notif_badges", false); }
+
+    public static void setThemeNotifBadges(boolean enabled) { putBoolean("theme_notif_badges", enabled); }
+
+    /** Whether filled Like hearts adopt the theme's accent (independent from badges). Off by default. */
+    public static boolean isThemeLikeHeart() { return getBlocked("theme_like_heart", false); }
+
+    public static void setThemeLikeHeart(boolean enabled) { putBoolean("theme_like_heart", enabled); }
 
     /** Whether in-app media downloading is enabled across surfaces. On by default; outside the lock. */
     public static boolean isDownloadEnabled() { return getBlocked("download_media", true); }
@@ -546,5 +611,11 @@ public final class Config {
 
     public static void setNeedsRestart() { sNeedsRestart = true; }
 
-    public static boolean isRestartPending() { return sNeedsRestart; }
+    public static void setNeedsFastRestart() { sNeedsFastRestart = true; }
+
+    /** True when any change (content block or visual theme) requires relaunching. */
+    public static boolean isRestartPending() { return sNeedsRestart || sNeedsFastRestart; }
+
+    /** True when a content/navigation change requires wiping media caches before restart. */
+    public static boolean needsCacheClear() { return sNeedsRestart; }
 }

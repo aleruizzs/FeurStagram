@@ -21,7 +21,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.AccelerateInterpolator;
@@ -65,29 +64,28 @@ import java.util.List;
  */
 public final class Settings {
 
-    // --- Colour: a neutral dark scheme with white as the single accent --------
+    // --- Colour: M3 Expressive scheme, synced dynamically from Themes --------
 
     /** Page background. */
-    public static final int SURFACE = 0xFF0E0E0E;
+    public static int SURFACE = 0xFF0E0E0E;
     /** Cards, list rows. */
-    public static final int SURFACE_CONTAINER = 0xFF1B1B1B;
+    public static int SURFACE_CONTAINER = 0xFF1B1B1B;
     /** One step up: tonal buttons, the raised confirm card. */
-    public static final int SURFACE_CONTAINER_HIGH = 0xFF262626;
-    public static final int ON_SURFACE = 0xFFF4F4F4;
-    public static final int ON_SURFACE_VARIANT = 0xFFABABAB;
-    public static final int OUTLINE = 0xFF757575;
-    public static final int OUTLINE_VARIANT = 0xFF3A3A3A;
-    /** The accent. Monochrome by design: white. */
-    public static final int PRIMARY = 0xFFFFFFFF;
-    public static final int ON_PRIMARY = 0xFF101010;
+    public static int SURFACE_CONTAINER_HIGH = 0xFF262626;
+    public static int ON_SURFACE = 0xFFF4F4F4;
+    public static int ON_SURFACE_VARIANT = 0xFFABABAB;
+    public static int OUTLINE = 0xFF757575;
+    public static int OUTLINE_VARIANT = 0xFF3A3A3A;
+    /** Primary accent (white in Default, theme accent otherwise). */
+    public static int PRIMARY = 0xFFFFFFFF;
+    public static int ON_PRIMARY = 0xFF101010;
     /**
-     * Destructive actions. A monochrome scheme has no red to lean on, so they
-     * carry the same accent and are distinguished by their wording instead.
+     * Destructive actions. Follows the primary accent and is distinguished by wording.
      */
-    public static final int ERROR = 0xFFFFFFFF;
-    public static final int ON_ERROR = 0xFF101010;
-    public static final int DIVIDER = 0xFF2A2A2A;
-    public static final int RIPPLE = 0x26FFFFFF;
+    public static int ERROR = 0xFFFFFFFF;
+    public static int ON_ERROR = 0xFF101010;
+    public static int DIVIDER = 0xFF2A2A2A;
+    public static int RIPPLE = 0x26FFFFFF;
 
     // --- Shape: the M3 Expressive corner scale --------------------------------
 
@@ -113,6 +111,8 @@ public final class Settings {
     public static void installHomeTabWatcher(ViewGroup tabBar) {
         if (tabBar == null) return;
         Activities.track(tabBar.getContext());
+        Themes.install(tabBar.getContext());
+        Themes.installActiveTabTinter(tabBar);
         Grayscale.install(tabBar.getContext());
         Hiders.installCommentButtonHider();
         TimerPill.install(tabBar.getContext());
@@ -181,6 +181,7 @@ public final class Settings {
             return;
         }
         opening = false;
+        Themes.syncSettingsPalette(activity);
         SettingsDialog dialog = null;
         try {
             dialog = new SettingsDialog(activity);
@@ -203,8 +204,10 @@ public final class Settings {
 
             // Intercept Back (incl. predictive-back gesture) to restart on change.
             dialog.setOnCancelListener(d -> {
-                if (Config.isRestartPending()) {
+                if (Config.needsCacheClear()) {
                     CacheCleaner.clearAndRestart(activity);
+                } else if (Config.isRestartPending()) {
+                    CacheCleaner.fastRestart(activity);
                 }
             });
 
@@ -261,21 +264,8 @@ public final class Settings {
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
 
-        // The surface underneath is dark, so the bar icons must be light — the
-        // host activity may have asked for the opposite.
-        View decor = window.getDecorView();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
-        } else {
-            decor.setSystemUiVisibility(decor.getSystemUiVisibility()
-                    & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                    & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        }
+        // Match bar icon contrast to whichever surface sits underneath (dark or light).
+        Themes.applySystemBarIconContrast(window, background != 0 ? background : SURFACE);
     }
 
     /** Receives the space taken by system bars and display cutouts, in pixels. */
@@ -391,6 +381,7 @@ public final class Settings {
     }
 
     public static Page newPage(Context context) {
+        Themes.syncSettingsPalette(context);
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(SURFACE);
@@ -523,6 +514,7 @@ public final class Settings {
         final TextView subtitle;
         final ScrollView scroll;
         final LinearLayout column;
+        Runnable restyleChrome;
 
         Pages(Context context, SettingsDialog dialog, boolean hardcore, View back, TextView title,
               TextView subtitle, ScrollView scroll, LinearLayout column) {
@@ -654,6 +646,21 @@ public final class Settings {
         });
         actions.addView(done, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        pages.restyleChrome = () -> {
+            Themes.syncSettingsPalette(context);
+            root.setBackgroundColor(SURFACE);
+            back.setImageDrawable(igIcon(context, ON_SURFACE, "instagram_arrow_left_pano_outline_24",
+                    "instagram_arrow_left_outline_24"));
+            back.setBackground(ripple(RIPPLE, oval(Color.TRANSPARENT)));
+            title.setTextColor(ON_SURFACE);
+            subtitle.setTextColor(ON_SURFACE_VARIANT);
+            lock.setTextColor(ON_SURFACE);
+            lock.setBackground(ripple(RIPPLE, roundedRect(SURFACE_CONTAINER_HIGH, CORNER_FULL, context)));
+            done.setTextColor(ON_PRIMARY);
+            done.setBackground(ripple(RIPPLE, roundedRect(PRIMARY, CORNER_FULL, context)));
+            Themes.applySystemBarIconContrast(dialog.getWindow(), SURFACE);
+        };
+
         return root;
     }
 
@@ -715,6 +722,9 @@ public final class Settings {
         addSectionRow(context, app, "shield", "Privacy", privacySummary(),
                 () -> pages.open("Privacy", "What Instagram learns about how you use it.",
                         Settings::buildPrivacy));
+        addSectionRow(context, app, "palette", "Theme", themeSummary(),
+                () -> pages.open("Theme", "Choose colours while keeping contrast legible.",
+                        (c, col) -> buildTheme(c, col, pages)));
         addSectionRow(context, app, "moon", "Display and popups", displaySummary(),
                 () -> pages.open("Display and popups", "How Instagram looks and talks to you.",
                         Settings::buildDisplay));
@@ -819,6 +829,140 @@ public final class Settings {
         addRow(context, display, "Grayscale", "grayscale", Config.isGrayscale());
         addRow(context, display, "Instagram popups", "hide_toasts", Config.arePopupsHidden());
         sealGroup(context, display);
+    }
+
+    private static void buildTheme(Context context, LinearLayout column, Pages pages) {
+        column.removeAllViews();
+
+        String activeId = Config.getThemePreset();
+        boolean customActive = !Themes.PRESET_DEFAULT.equals(activeId);
+        boolean amoledEligible = customActive && !Themes.PRESET_AMOLED.equals(activeId);
+
+        LinearLayout presets = addGroup(context, column);
+        for (final Themes.Preset preset : Themes.PRESETS) {
+            LinearLayout row = makeRow(context, presets, preset.label, preset.description);
+            View swatch = makeThemeSwatch(context, preset);
+            LinearLayout.LayoutParams swatchLp = new LinearLayout.LayoutParams(
+                    dp(context, 28), dp(context, 28));
+            swatchLp.setMargins(0, 0, dp(context, 16), 0);
+            row.addView(swatch, 0, swatchLp);
+
+            RadioButton mark = new RadioButton(context);
+            mark.setClickable(false);
+            mark.setFocusable(false);
+            mark.setButtonTintList(buildStateList(PRIMARY, OUTLINE));
+            mark.setChecked(preset.id.equals(activeId));
+            row.addView(mark);
+
+            row.setOnClickListener(v -> {
+                if (preset.id.equals(Config.getThemePreset())) return;
+                Config.setThemePreset(preset.id);
+                Config.setNeedsFastRestart();
+                if (pages.restyleChrome != null) pages.restyleChrome.run();
+                buildTheme(context, column, pages);
+            });
+        }
+        sealGroup(context, presets);
+
+        LinearLayout options = addSection(context, column, "Options");
+        addThemeOptionRow(context, options, "Tint default DM bubbles",
+                "Apply the theme's accent to outgoing messages in chats that use the default Instagram theme.",
+                Config.isThemeDmBubblesEnabled(), customActive, checked -> {
+                    Config.setThemeDmBubblesEnabled(checked);
+                    Config.setNeedsFastRestart();
+                });
+        addThemeOptionRow(context, options, "Pure black background (AMOLED)",
+                "Use pure #000000 OLED black surfaces in dark mode while keeping this theme's accent.",
+                Config.isThemeAmoledBg(), amoledEligible, checked -> {
+                    Config.setThemeAmoledBg(checked);
+                    Config.setNeedsFastRestart();
+                    if (pages.restyleChrome != null) pages.restyleChrome.run();
+                    buildTheme(context, column, pages);
+                });
+        addThemeOptionRow(context, options, "Vivid tinted background",
+                "Use richer, more saturated dark surfaces for a more vivid colour tint.",
+                Config.isThemeVividBg(), amoledEligible, checked -> {
+                    Config.setThemeVividBg(checked);
+                    Config.setNeedsFastRestart();
+                    if (pages.restyleChrome != null) pages.restyleChrome.run();
+                    buildTheme(context, column, pages);
+                });
+        addThemeOptionRow(context, options, "Tint active icons",
+                "Colour the active bottom navigation tab, header icons and profile icons with the theme's accent.",
+                Config.isThemeActiveIcons(), customActive, checked -> {
+                    Config.setThemeActiveIcons(checked);
+                    Config.setNeedsFastRestart();
+                });
+        addThemeOptionRow(context, options, "Tint story rings",
+                "Recolour unseen story rings with a theme gradient while keeping Close Friends rings green.",
+                Config.isThemeStoryRings(), customActive, checked -> {
+                    Config.setThemeStoryRings(checked);
+                    Config.setNeedsFastRestart();
+                });
+        addThemeOptionRow(context, options, "Tint notification badges",
+                "Recolour notification dots and unread count badges while keeping destructive actions red.",
+                Config.isThemeNotifBadges(), customActive, checked -> {
+                    Config.setThemeNotifBadges(checked);
+                    Config.setNeedsFastRestart();
+                });
+        addThemeOptionRow(context, options, "Tint like heart",
+                "Recolour filled Like hearts on posts, Reels, comments and stories with the theme's accent.",
+                Config.isThemeLikeHeart(), customActive, checked -> {
+                    Config.setThemeLikeHeart(checked);
+                    Config.setNeedsFastRestart();
+                });
+        sealGroup(context, options);
+    }
+
+    private interface BooleanConsumer {
+        void accept(boolean value);
+    }
+
+    private static void addThemeOptionRow(Context context, LinearLayout parent, String label,
+                                          String support, boolean checked, boolean enabled,
+                                          BooleanConsumer onChanged) {
+        LinearLayout row = makeRow(context, parent, label, support);
+        ExpressiveSwitch toggle = new ExpressiveSwitch(context);
+        toggle.setChecked(checked);
+        toggle.setContentDescription(label);
+        toggle.setOnCheckedChangeListener((btn, isChecked) -> onChanged.accept(isChecked));
+        row.addView(toggle);
+        row.setOnClickListener(v -> {
+            if (toggle.isEnabled()) toggle.toggle();
+        });
+        if (!enabled) greyOut(row);
+    }
+
+    /** Dual-tone circular colour preview: outer surface fill, inner accent dot, hairline ring. */
+    private static View makeThemeSwatch(Context context, Themes.Preset preset) {
+        FrameLayout frame = new FrameLayout(context);
+        GradientDrawable outer = oval(preset.swatchSurface);
+        outer.setStroke(dp(context, 1.5f), OUTLINE_VARIANT);
+        frame.setBackground(outer);
+
+        View dot = new View(context);
+        dot.setBackground(oval(preset.swatchAccent));
+        int dotSize = dp(context, 12);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dotSize, dotSize, Gravity.CENTER);
+        frame.addView(dot, lp);
+        return frame;
+    }
+
+    private static String themeSummary() {
+        Themes.Preset preset = Themes.activePreset();
+        if (Themes.PRESET_DEFAULT.equals(preset.id)) return preset.label;
+        StringBuilder out = new StringBuilder(preset.label);
+        if (!Themes.PRESET_AMOLED.equals(preset.id)) {
+            if (Config.isThemeAmoledBg()) out.append(", AMOLED black");
+            else if (Config.isThemeVividBg()) out.append(", vivid");
+        }
+        int extras = 0;
+        if (Config.isThemeActiveIcons()) extras++;
+        if (Config.isThemeStoryRings()) extras++;
+        if (Config.isThemeNotifBadges()) extras++;
+        if (Config.isThemeLikeHeart()) extras++;
+        if (extras > 0) out.append(", +").append(extras).append(extras == 1 ? " option" : " options");
+        return out.toString();
     }
 
     private static void buildDownloads(Context context, LinearLayout column) {
@@ -1098,8 +1242,12 @@ public final class Settings {
     private static void onDone(Context context) {
         if (context == null) return;
         // A pending change restarts straight away (no dialog to back out of).
-        if (Config.isRestartPending()) {
+        if (Config.needsCacheClear()) {
             CacheCleaner.clearAndRestart(context);
+            return;
+        }
+        if (Config.isRestartPending()) {
+            CacheCleaner.fastRestart(context);
             return;
         }
         showConfirm(context, "Restart Instagram?",

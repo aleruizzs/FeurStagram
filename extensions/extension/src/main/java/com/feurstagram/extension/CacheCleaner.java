@@ -18,9 +18,11 @@ import java.util.Locale;
 public final class CacheCleaner implements Runnable {
 
     private final Context context;
+    private final boolean wipeCaches;
 
-    private CacheCleaner(Context context) {
+    private CacheCleaner(Context context, boolean wipeCaches) {
         this.context = context;
+        this.wipeCaches = wipeCaches;
     }
 
     /** Show a toast, then run the wipe + restart on a worker thread. */
@@ -30,33 +32,49 @@ public final class CacheCleaner implements Runnable {
             Toast.makeText(context, "Feurstagram: clearing cache...", Toast.LENGTH_SHORT).show();
         } catch (Throwable ignored) {
         }
-        new Thread(new CacheCleaner(context)).start();
+        new Thread(new CacheCleaner(context, true)).start();
+    }
+
+    /**
+     * Relaunch Instagram immediately through {@link RestartActivity} without
+     * wiping media caches or Room databases. Used for purely visual changes
+     * such as switching themes.
+     */
+    public static void fastRestart(Context context) {
+        if (context == null) return;
+        try {
+            Toast.makeText(context, "Feurstagram: applying theme...", Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+        }
+        new Thread(new CacheCleaner(context, false)).start();
     }
 
     @Override
     public void run() {
-        try {
-            wipeKnownVideoCaches(context);
-            wipeKnownReelsArtifacts(context);
+        if (wipeCaches) {
+            try {
+                wipeKnownVideoCaches(context);
+                wipeKnownReelsArtifacts(context);
 
-            deleteContents(context.getCacheDir());
-            deleteContents(context.getCodeCacheDir());
+                deleteContents(context.getCacheDir());
+                deleteContents(context.getCodeCacheDir());
 
-            File ext = context.getExternalCacheDir();
-            if (ext != null) deleteContents(ext);
+                File ext = context.getExternalCacheDir();
+                if (ext != null) deleteContents(ext);
 
-            // filesDir holds pre-fetched media AND auth tokens, so only wipe
-            // subdirectories whose name looks like a media/prefetch cache.
-            wipeMediaCaches(context.getFilesDir());
+                // filesDir holds pre-fetched media AND auth tokens, so only wipe
+                // subdirectories whose name looks like a media/prefetch cache.
+                wipeMediaCaches(context.getFilesDir());
 
-            // Prefetched reels/stories survive in Room databases under databases/.
-            // Without this they re-appear after restart even though the network
-            // request that would refill them is blocked.
-            wipeReelsDatabases(context);
+                // Prefetched reels/stories survive in Room databases under databases/.
+                // Without this they re-appear after restart even though the network
+                // request that would refill them is blocked.
+                wipeReelsDatabases(context);
 
-            wipeKnownVideoCaches(context);
-            wipeKnownReelsArtifacts(context);
-        } catch (Throwable ignored) {
+                wipeKnownVideoCaches(context);
+                wipeKnownReelsArtifacts(context);
+            } catch (Throwable ignored) {
+            }
         }
 
         // Kill Instagram's other processes first — they hold prefetch state too —
