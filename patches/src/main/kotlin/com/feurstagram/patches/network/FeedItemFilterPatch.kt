@@ -15,6 +15,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.feurstagram.patches.shared.Constants.COMPATIBILITY_INSTAGRAM
 import com.feurstagram.patches.shared.Constants.EXTENSION
+import com.feurstagram.patches.shared.MediaModelFingerprint
 
 private const val BLOCK_CLASS = "Lcom/feurstagram/extension/Block;"
 
@@ -43,16 +44,6 @@ internal object FeedItemParseFromJsonFingerprint : Fingerprint(
         "ad4ad",
     ),
     custom = { method, _ -> method.name.lowercase().contains("parsefromjson") },
-)
-
-// Every helper of Instagram's media codec reports its errors under these two
-// strings and returns the media model. Instagram 458 obfuscated that model (it was
-// com/instagram/feed/media/Media until 457), so its type is read from here.
-internal object MediaModelFingerprint : Fingerprint(
-    strings = listOf("Media:null_pointer_exception", "Media:array_out_of_bounds_exception"),
-    custom = { method, _ ->
-        method.returnType.startsWith("L") && !method.returnType.startsWith("Ljava/")
-    },
 )
 
 // Instagram's media deserialiser. A sponsored post reaches the feed wrapped in

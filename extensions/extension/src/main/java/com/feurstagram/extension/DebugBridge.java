@@ -326,6 +326,9 @@ public final class DebugBridge {
         out.append("--- effective ---\n");
         out.append("landing_page=").append(Config.getLandingPage()).append('\n');
         out.append("hardcore_mode=").append(Config.isHardcoreMode()).append('\n');
+        out.append("download_media=").append(Config.isDownloadEnabled()).append('\n');
+        out.append("download_by_user=").append(Config.isDownloadByUser()).append('\n');
+        out.append("ghost_keep_ephemeral=").append(Config.isKeepEphemeral()).append('\n');
         out.append("pretend_installed_version=").append(pretendInstalledVersion()).append('\n');
         return out.toString();
     }

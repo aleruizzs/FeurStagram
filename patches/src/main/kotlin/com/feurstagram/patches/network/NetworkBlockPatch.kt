@@ -93,16 +93,25 @@ val networkBlockPatch = bytecodePatch(
         }
         val responseType = headers.params.first()
         val response = mutableClassDefBy(responseType)
-        val constructor = response.methods.single {
-            it.name == "<init>" && it.params == listOf(
-                "Ljava/lang/String;", "Ljava/util/List;", "I", "I",
-            )
+        // Prefer the `isSuccessful()` (`200 <= status < 300`) getter; fall back to the first `I`
+        // parameter of the 4-arg constructor (handles Redex parameter reordering in Instagram 459+).
+        val statusField = response.methods.firstOrNull { m ->
+            m.parameterTypes.isEmpty() && m.returnType == "Z" &&
+                m.instructions.any { (it as? com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction)?.narrowLiteral == 200 } &&
+                m.instructions.any { (it as? com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction)?.narrowLiteral == 300 }
+        }?.instructions?.firstNotNullOfOrNull { insn ->
+            if (insn.opcode == Opcode.IGET) (insn as ReferenceInstruction).reference as? FieldReference else null
+        } ?: run {
+            val constructor = response.methods.single {
+                it.name == "<init>" && it.params.sorted() == listOf("I", "I", "Ljava/lang/String;", "Ljava/util/List;")
+            }
+            val firstIntParamIndex = constructor.params.indexOf("I")
+            val paramCount = 1 + constructor.params.size
+            val statusRegister = constructor.implementation!!.registerCount - paramCount + 1 + firstIntParamIndex
+            constructor.instructions.filter { it.opcode == Opcode.IPUT }.single {
+                (it as TwoRegisterInstruction).registerA == statusRegister
+            }.let { (it as ReferenceInstruction).reference as FieldReference }
         }
-        // The first int in (String, headers, status, requestId) is the HTTP status.
-        val statusRegister = constructor.implementation!!.registerCount - 2
-        val statusField = constructor.instructions.filter { it.opcode == Opcode.IPUT }.single {
-            (it as TwoRegisterInstruction).registerA == statusRegister
-        }.let { (it as ReferenceInstruction).reference as FieldReference }
 
         mutableClassDefBy(RESPONSE_CLASS).apply {
             fun replace(name: String, result: String, code: String) {

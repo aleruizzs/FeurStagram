@@ -3,7 +3,7 @@ package com.feurstagram.extension;
 import java.net.URI;
 
 /**
- * Ghost mode: three independent options, all off by default, under Privacy.
+ * Ghost mode: four independent options, all off by default, under Privacy.
  *
  * <ul>
  *   <li><b>DM read receipts</b>: Instagram's "mark thread seen" mutation is never
@@ -14,6 +14,9 @@ import java.net.URI;
  *   <li><b>Story views</b>: the batch that reports seen stories
  *   ({@code media/seen/?reel=…}) is cancelled like a network failure. The ring
  *   still turns grey here, Instagram's own local state; the owner never sees you.</li>
+ *   <li><b>Keep view-once media</b>: unexpired view-once and replayable DM photos
+ *   and videos are shown permanently in chat, their "opened" receipt is suppressed,
+ *   and a discreet label reminds you how they were sent.</li>
  * </ul>
  *
  * They are privacy choices, not distractions: the permanent lock does not touch
@@ -41,6 +44,14 @@ public final class Ghost {
 
     static boolean hideStoryViews() {
         return Config.getBlocked("ghost_story_views", false);
+    }
+
+    public static boolean keepEphemeral() {
+        try {
+            return Config.getBlocked("ghost_keep_ephemeral", false);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** The request that reports which stories were watched. */

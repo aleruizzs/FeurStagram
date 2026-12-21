@@ -709,6 +709,9 @@ public final class Settings {
         sealGroup(context, content);
 
         LinearLayout app = addSection(context, column, "App");
+        addSectionRow(context, app, "download", "Downloads", downloadsSummary(),
+                () -> pages.open("Downloads", "Save photos, videos and voice notes to your device.",
+                        Settings::buildDownloads));
         addSectionRow(context, app, "shield", "Privacy", privacySummary(),
                 () -> pages.open("Privacy", "What Instagram learns about how you use it.",
                         Settings::buildPrivacy));
@@ -818,6 +821,23 @@ public final class Settings {
         sealGroup(context, display);
     }
 
+    private static void buildDownloads(Context context, LinearLayout column) {
+        column.removeAllViews();
+        LinearLayout downloads = addGroup(context, column);
+        addRow(context, downloads, "Download media", "download_media", Config.isDownloadEnabled(),
+                () -> buildDownloads(context, column));
+        addRow(context, downloads, "Folder per account", "download_by_user", Config.isDownloadByUser());
+        if (!Config.isDownloadEnabled() && downloads.getChildCount() > 1) {
+            greyOut(downloads.getChildAt(1));
+        }
+        sealGroup(context, downloads);
+    }
+
+    private static String downloadsSummary() {
+        if (!Config.isDownloadEnabled()) return "Off";
+        return Config.isDownloadByUser() ? "On, folder per account" : "On";
+    }
+
     private static void buildPrivacy(Context context, LinearLayout column) {
         LinearLayout telemetry = addGroup(context, column);
         addRow(context, telemetry, "Block telemetry", "block_telemetry", Config.isTelemetryBlocked());
@@ -827,16 +847,17 @@ public final class Settings {
         addRow(context, ghost, "Hide DM read receipts", "ghost_dm_seen", Config.getBlocked("ghost_dm_seen", false));
         addRow(context, ghost, "Hide typing indicator", "ghost_typing", Config.getBlocked("ghost_typing", false));
         addRow(context, ghost, "Hide story views", "ghost_story_views", Config.getBlocked("ghost_story_views", false));
+        addRow(context, ghost, "Keep view-once media", "ghost_keep_ephemeral", Config.isKeepEphemeral());
         sealGroup(context, ghost);
     }
 
     private static String privacySummary() {
         int ghost = 0;
-        for (String key : new String[] {"ghost_dm_seen", "ghost_typing", "ghost_story_views"}) {
+        for (String key : new String[] {"ghost_dm_seen", "ghost_typing", "ghost_story_views", "ghost_keep_ephemeral"}) {
             if (Config.getBlocked(key, false)) ghost++;
         }
         return (Config.isTelemetryBlocked() ? "Telemetry blocked" : "Telemetry allowed")
-                + (ghost == 0 ? "" : ", ghost mode " + ghost + " of 3");
+                + (ghost == 0 ? "" : ", ghost mode " + ghost + " of 4");
     }
 
     private static void buildUpdates(Context context, LinearLayout column) {
@@ -1374,6 +1395,15 @@ public final class Settings {
         if (key.equals("ghost_typing")) return "People don't see “typing…” while you write to them.";
         if (key.equals("ghost_story_views")) {
             return "Watch stories without appearing in their viewers. Rings still turn grey for you.";
+        }
+        if (key.equals("ghost_keep_ephemeral")) {
+            return "Show view-once and replay photos and videos directly in chat without marking them opened, and label them so you can still tell.";
+        }
+        if (key.equals("download_media")) {
+            return "Download photos, videos, carousels, stories, Reels, voice notes and view-once messages.";
+        }
+        if (key.equals("download_by_user")) {
+            return "Save downloads in a subfolder named after each account inside Pictures, Movies and Music.";
         }
         if (key.equals("block_telemetry")) {
             return "Stop the usage analytics Instagram uploads in the background. Sign-in, security checks and messages are not affected. Stays reversible under the permanent lock.";

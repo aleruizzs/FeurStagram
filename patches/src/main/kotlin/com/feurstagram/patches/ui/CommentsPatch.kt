@@ -24,6 +24,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.feurstagram.patches.quoicouview.addBridge
 import com.feurstagram.patches.shared.Constants.COMPATIBILITY_INSTAGRAM
 import com.feurstagram.patches.shared.Constants.EXTENSION
+import com.feurstagram.patches.shared.MediaJsonWriterFingerprint
 
 private const val COMMENTS = "Lcom/feurstagram/extension/Comments;"
 private const val MEDIA = "Lcom/instagram/feed/media/Media;"
@@ -54,17 +55,6 @@ internal object StoryCommentsGetterFingerprint : Fingerprint(
     returnType = "Ljava/util/List;",
     parameters = emptyList(),
     strings = listOf("story_comments"),
-)
-
-// The media model's JSON writer: it reads each field and writes it under its name.
-// Instagram 458 obfuscated the model and dropped its story_comments getter, so the
-// field is read from here instead.
-internal object MediaJsonWriterFingerprint : Fingerprint(
-    returnType = "V",
-    strings = listOf("story_comments", "product_suggestions"),
-    custom = { method, _ ->
-        method.parameterTypes.size == 3 && method.parameterTypes[2].toString() == "I"
-    },
 )
 
 private fun Instruction.ref() = (this as? ReferenceInstruction)?.reference

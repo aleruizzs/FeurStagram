@@ -222,6 +222,15 @@ public final class Config {
     /** Whether Instagram is drawn in grayscale ({@link Grayscale}). Off by default; not a surface. */
     public static boolean isGrayscale() { return getBlocked("grayscale", false); }
 
+    /** Whether in-app media downloading is enabled across surfaces. On by default; outside the lock. */
+    public static boolean isDownloadEnabled() { return getBlocked("download_media", true); }
+
+    /** Whether downloaded files are placed in a per-account subfolder. Off by default; outside the lock. */
+    public static boolean isDownloadByUser() { return getBlocked("download_by_user", false); }
+
+    /** Ghost mode: keep unexpired view-once/replay DM media permanent in chat without sending seen receipts. */
+    public static boolean isKeepEphemeral() { return getBlocked("ghost_keep_ephemeral", false); }
+
     /**
      * Whether the home feed is restricted to accounts you follow (chronological
      * "Following" feed) instead of the recommended feed. Off by default. The
