@@ -43,6 +43,23 @@
 
 <p align="center">Starring the repository helps other people find FeurStagram.</p>
 
+## About this fork
+
+This fork adds full-quality media downloads on top of FeurStagram (tested on Instagram `459.1.0.56.68`, `arm64-v8a`; patch-compatible with `458.0.0.58.163`).
+
+### Extra features
+- **Posts & Carousels** (Home, Profile, Explore): 1-tap download button next to Save, long-press carousel picker (current slide or all), and `⋯ → Download`.
+- **Stories & Highlights**: 1-tap download button on other accounts' stories/highlights and a **Download** tile on your own; long-press to download all items in the tray.
+- **Reels**: `⋯ → Download` (highest-quality DASH video muxed with audio).
+- **Direct Messages**: long-press → **Save** for photos, videos, view-once media, and voice notes (`.m4a`), plus a floating download button in the full-screen view-once viewer.
+- **Ghost mode → Keep view-once media**: keeps unexpired view-once/replayable DMs viewable and saveable without sending read receipts.
+- **Settings → App → Downloads**: toggle downloads on/off and optionally save into a folder per account.
+
+### How to install
+1. Download the APK from this fork's [Releases](https://github.com/aleruizzs/FeurStagram/releases) page (the **Clone** APK installs alongside official Instagram).
+2. Allow **Install from unknown sources** for your browser or file manager, install the APK, and sign in.
+3. Open FeurStagram settings (diamond icon on your profile) → **Updates** and turn off **Automatic update check** so upstream updates don't overwrite this fork's features.
+
 ## What it keeps and blocks
 
 | Keep using Instagram for | Remove or block |
