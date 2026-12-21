@@ -18,11 +18,15 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Runtime theme engine for FeurStagram (switchable colour presets unified in
@@ -300,6 +304,8 @@ public final class Themes {
     private static volatile int sFeurLikeHeartAttrId = -1;
     private static volatile int sFeurStockRedAttrId = -1;
     private static volatile int sNewsTabViewId = -1;
+    private static final Map<View, Boolean> sHiddenFollowButtons =
+            Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
 
     private Themes() {}
 
@@ -923,9 +929,11 @@ public final class Themes {
     }
 
     private static String resourceEntryName(View v) {
-        if (v == null || v.getId() == View.NO_ID) return null;
+        if (v == null) return null;
+        int id = v.getId();
+        if (id == View.NO_ID || (id & 0xFF000000) == 0) return null;
         try {
-            return v.getResources().getResourceEntryName(v.getId());
+            return v.getResources().getResourceEntryName(id);
         } catch (Throwable ignored) {
             return null;
         }
@@ -958,13 +966,7 @@ public final class Themes {
 
     private static ImageView findTabIcon(View root) {
         if (root instanceof ImageView) {
-            if (root.getId() != View.NO_ID) {
-                try {
-                    String name = root.getResources().getResourceEntryName(root.getId());
-                    if ("tab_avatar".equals(name)) return null;
-                } catch (Throwable ignored) {
-                }
-            }
+            if ("tab_avatar".equals(resourceEntryName(root))) return null;
             return (ImageView) root;
         }
         if (root instanceof ViewGroup) {
@@ -975,6 +977,52 @@ public final class Themes {
             }
         }
         return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // FollowButton unresolved status guard
+    // -------------------------------------------------------------------------
+
+    /**
+     * True when Instagram's {@code FollowStatus} enum is unresolved
+     * ({@code FollowStatusUnknown} or {@code UNSET_OR_UNRECOGNIZED_ENUM_VALUE}).
+     */
+    public static boolean isUnknownFollowStatus(Object status) {
+        if (status == null) return true;
+        if (status instanceof Enum<?>) {
+            String name = ((Enum<?>) status).name();
+            return "FOLLOWSTATUSUNKNOWN".equals(name)
+                    || "UNSET_OR_UNRECOGNIZED_ENUM_VALUE".equals(name)
+                    || "UNKNOWN".equals(name);
+        }
+        String s = status.toString();
+        return "FollowStatusUnknown".equals(s) || "UNSET_OR_UNRECOGNIZED_ENUM_VALUE".equals(s);
+    }
+
+    /**
+     * Prevents Instagram's {@code FollowButtonBase} from rendering an empty,
+     * unclickable solid pill (and keeping recycled accessibility labels from
+     * another row) when a user's {@code FollowStatus} stays unresolved. Uses
+     * {@link View#INVISIBLE} to keep row alignment intact and restores
+     * {@link View#VISIBLE} as soon as the button is bound to a resolved status.
+     */
+    public static void syncFollowButtonState(TextView button, Object status) {
+        if (button == null) return;
+        try {
+            CharSequence text = button.getText();
+            boolean emptyText = text == null || text.length() == 0;
+            if (isUnknownFollowStatus(status) && emptyText) {
+                button.setContentDescription(null);
+                sHiddenFollowButtons.put(button, Boolean.TRUE);
+                if (button.getVisibility() == View.VISIBLE) {
+                    button.setVisibility(View.INVISIBLE);
+                }
+            } else if (sHiddenFollowButtons.remove(button) != null
+                    && button.getVisibility() == View.INVISIBLE) {
+                button.setVisibility(View.VISIBLE);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     // -------------------------------------------------------------------------

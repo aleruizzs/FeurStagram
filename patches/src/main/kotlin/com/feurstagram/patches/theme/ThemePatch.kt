@@ -120,6 +120,7 @@ val themePatch = bytecodePatch(
         hookDirectMessages()
         hookStoryRings()
         hookLikeHearts()
+        hookFollowButtonUnknownGuard()
     }
 }
 
@@ -536,6 +537,100 @@ private fun BytecodePatchContext.hookLikeHearts() {
     }
 }
 
+private fun BytecodePatchContext.hookFollowButtonUnknownGuard() {
+    var followStatusType: String? = null
+    val helperCandidateTypes = HashSet<String>()
+
+    // 1. Hook FollowButtonBase's 8-arg update method (HxM on 459, IHm on 458) so
+    //    unresolved FollowStatusUnknown/UNSET buttons never render blank recycled pills.
+    classDefForEach followBtn@{ classDef ->
+        if (classDef.type != "Lcom/instagram/user/follow/FollowButtonBase;") return@followBtn
+        for (field in classDef.instanceFields) {
+            if (field.type.startsWith("LX/")) helperCandidateTypes.add(field.type)
+        }
+        val mutable = mutableClassDefBy(classDef)
+        val updateMethod = mutable.methods.firstOrNull { m ->
+            val p = m.parameterTypes
+            m.returnType == "V" && p.size == 8 &&
+                p[0].toString().startsWith("LX/") &&
+                p[1].toString() == "Lcom/instagram/common/session/UserSession;" &&
+                p[2].toString() == "Ljava/lang/String;" &&
+                (3..7).all { p[it].toString() == "Z" }
+        } ?: return@followBtn
+
+        val impl = updateMethod.implementation ?: return@followBtn
+        followStatusType = updateMethod.parameterTypes[0].toString()
+        val thisReg = impl.registerCount - totalParameterSlots(updateMethod)
+        val statusReg = parameterRegister(updateMethod, 0)
+        val call = if (thisReg <= 15 && statusReg <= 15) {
+            "invoke-static { v$thisReg, v$statusReg }, " +
+                "$THEMES_CLASS->syncFollowButtonState(Landroid/widget/TextView;Ljava/lang/Object;)V"
+        } else {
+            "invoke-static/range { v$thisReg .. v$statusReg }, " +
+                "$THEMES_CLASS->syncFollowButtonState(Landroid/widget/TextView;Ljava/lang/Object;)V"
+        }
+        insertBeforeReturns(updateMethod, Opcode.RETURN_VOID) { call }
+    }
+
+    val statusType = followStatusType ?: return
+
+    // 2. Hook FollowButton's helper bind method (LX/08jk->A08 on 459, LX/07g3->A06 on 458)
+    //    so an unresolved FollowStatus falls back to Instagram's in-memory UserCache
+    //    via the helper's own resolve(UserSession, UserWrapper) method before binding.
+    classDefForEach helper@{ classDef ->
+        if (classDef.type !in helperCandidateTypes) return@helper
+        if (!classDef.interfaces.contains("Landroid/view/View\$OnAttachStateChangeListener;")) {
+            return@helper
+        }
+        val resolveMethod = classDef.methods.firstOrNull { m ->
+            val p = m.parameterTypes
+            m.returnType == statusType && p.size == 2 &&
+                p[0].toString() == "Lcom/instagram/common/session/UserSession;" &&
+                p[1].toString().startsWith("LX/")
+        } ?: return@helper
+
+        val userWrapperType = resolveMethod.parameterTypes[1].toString()
+        val bindCandidate = classDef.methods.firstOrNull { m ->
+            val p = m.parameterTypes
+            m.returnType == "V" && p.size == 14 &&
+                p[0].toString() == statusType &&
+                p[2].toString() == "Lcom/instagram/common/session/UserSession;" &&
+                p[3].toString() == userWrapperType &&
+                (11..13).all { p[it].toString() == "Z" }
+        } ?: return@helper
+
+        val mutable = mutableClassDefBy(classDef)
+        val bindMethod = mutable.methods.first {
+            it.name == bindCandidate.name && it.parameterTypes == bindCandidate.parameterTypes
+        }
+        val impl = bindMethod.implementation ?: return@helper
+        val thisReg = impl.registerCount - totalParameterSlots(bindMethod)
+        val statusReg = parameterRegister(bindMethod, 0)
+        val sessionReg = parameterRegister(bindMethod, 2)
+        val userReg = parameterRegister(bindMethod, 3)
+        if (thisReg < 3 || statusReg > 255 || sessionReg > 255 || userReg > 255) return@helper
+
+        bindMethod.addInstructionsWithLabels(
+            0,
+            """
+                invoke-static/range { v$statusReg .. v$statusReg }, $THEMES_CLASS->isUnknownFollowStatus(Ljava/lang/Object;)Z
+                move-result v0
+                if-eqz v0, :feur_status_ok
+                if-eqz v$sessionReg, :feur_status_ok
+                if-eqz v$userReg, :feur_status_ok
+                move-object/from16 v0, v$thisReg
+                move-object/from16 v1, v$sessionReg
+                move-object/from16 v2, v$userReg
+                invoke-virtual { v0, v1, v2 }, ${classDef.type}->${resolveMethod.name}(Lcom/instagram/common/session/UserSession;$userWrapperType)$statusType
+                move-result-object v0
+                if-eqz v0, :feur_status_ok
+                move-object/from16 v$statusReg, v0
+            """,
+            ExternalLabel("feur_status_ok", bindMethod.getInstruction(0)),
+        )
+    }
+}
+
 private fun resolveDirectThemeIdFieldName(wrapper: MutableMethod): String? {
     val insns = wrapper.instructions
     for (i in 1 until insns.size) {
@@ -569,7 +664,19 @@ private fun insertBeforeReturns(
         .asReversed()
     for (index in indices) {
         val insn = method.instructions[index]
-        method.addInstructions(index, smaliForReturn(insn))
+        val retSmali = when (returnOpcode) {
+            Opcode.RETURN_VOID -> "return-void"
+            Opcode.RETURN -> "return v${(insn as OneRegisterInstruction).registerA}"
+            Opcode.RETURN_OBJECT -> "return-object v${(insn as OneRegisterInstruction).registerA}"
+            else -> throw PatchException("Unsupported return opcode: $returnOpcode")
+        }
+        val lines = smaliForReturn(insn).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) continue
+        // Replace the return instruction at `index` with the first injected instruction
+        // so any branch label targeting that return lands on our hook rather than skipping it.
+        method.replaceInstruction(index, lines.first())
+        val tail = (lines.drop(1) + retSmali).joinToString("\n")
+        method.addInstructions(index + 1, tail)
     }
 }
 
