@@ -8,9 +8,13 @@ import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.builder.BuilderOffsetInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
@@ -105,6 +109,19 @@ private object FeedUfiModuleGateFingerprint : Fingerprint(
             method.parameterTypes.size == 2 &&
             method.params[1] == "Ljava/lang/String;"
     },
+)
+
+private object LegacyMediaBinderGroupBindFingerprint : Fingerprint(
+    name = "bindView",
+    returnType = "V",
+    parameters = listOf("I", "Landroid/view/View;", "Ljava/lang/Object;", "Ljava/lang/Object;"),
+    strings = listOf("mediaUFIViewBinder", "lithoFeedBinderGroup"),
+)
+
+private object FeedRowViewTypeEnumClinitFingerprint : Fingerprint(
+    name = "<clinit>",
+    returnType = "V",
+    strings = listOf("media_ufi", "LITHO_MEDIA_UFI", "LITHO_COALESCED_MEDIA", "LITHO_COALESCED_FOOTER"),
 )
 
 private object ClipsItemStateToStringFingerprint : Fingerprint(
@@ -797,10 +814,11 @@ private fun BytecodePatchContext.hookStories(mediaType: String) {
 
 private fun BytecodePatchContext.hookPosts(mediaType: String, carouselField: FieldReference?) {
     // 4a. Pin main-feed UFI renderer to "view" while downloads are enabled so the inline button attaches.
+    var viewVariantField: FieldReference? = null
     FeedUfiRendererSelectorFingerprint.methodOrNull?.let { selector ->
         val code = selector.instructions.toList()
         val viewStrIdx = code.indexOfFirst { (it.refOrNull() as? StringReference)?.string == "view" }
-        val viewVariantField = if (viewStrIdx >= 0) {
+        viewVariantField = if (viewStrIdx >= 0) {
             code.drop(viewStrIdx + 1).take(10).firstNotNullOfOrNull { insn ->
                 if (insn.opcode == Opcode.SGET_OBJECT) {
                     (insn.refOrNull() as? FieldReference)?.takeIf { it.type == "Ljava/lang/Integer;" }
@@ -808,14 +826,15 @@ private fun BytecodePatchContext.hookPosts(mediaType: String, carouselField: Fie
             }
         } else null
 
-        if (viewVariantField != null && selector.localRegisterCount() >= 1) {
+        val resolvedViewField = viewVariantField
+        if (resolvedViewField != null && selector.localRegisterCount() >= 1) {
             selector.addInstructionsWithLabels(
                 0,
                 """
                     invoke-static { }, $UI->isEnabled()Z
                     move-result v0
                     if-eqz v0, :original_ufi
-                    sget-object v0, ${viewVariantField.definingClass}->${viewVariantField.name}:Ljava/lang/Integer;
+                    sget-object v0, ${resolvedViewField.definingClass}->${resolvedViewField.name}:Ljava/lang/Integer;
                     return-object v0
                 """,
                 ExternalLabel("original_ufi", selector.getInstruction(0)),
@@ -824,8 +843,15 @@ private fun BytecodePatchContext.hookPosts(mediaType: String, carouselField: Fie
     }
 
     // 4a-2. Allow Profile, Explore, Search and Single-Post feeds through the "feed_timeline"
-    // module gate so they also render View UFI with our inline 1-tap download icon.
+    // module gate ONLY after patching MediaBinderGroup (used by ContextualFeedFragment on
+    // profile/explore/single posts) to emit standalone media_ufi rows too. Otherwise
+    // LITHO_COALESCED_FOOTER omits its embedded UFI when the gate returns non-null, while
+    // MediaBinderGroup never adds a standalone UFI row — leaving profile posts with no
+    // likes/comments/share/save bar at all.
+    val resolvedViewField = viewVariantField
     FeedUfiModuleGateFingerprint.methodOrNull?.let { gate ->
+        if (resolvedViewField == null) return@let
+        if (!hookLegacyMediaBinderGroupForStandaloneUfi(mediaType, gate, resolvedViewField)) return@let
         val code = gate.instructions.toList()
         val timelineIdx = code.indexOfFirst { (it.refOrNull() as? StringReference)?.string == "feed_timeline" }
         val ifEqzIdx = if (timelineIdx >= 0) {
@@ -904,6 +930,337 @@ private fun BytecodePatchContext.hookPosts(mediaType: String, carouselField: Fie
 
     // 4c. Post ⋯ overflow menu fallback ("Download") when MediaOption$Option is present.
     hookPostOverflowMenu(mediaType, carouselField)
+}
+
+/**
+ * Patches Instagram's legacy {@code MediaBinderGroup} (used by ContextualFeedFragment when
+ * opening posts from someone's profile, Explore, Search, or Single-Post screens) so its
+ * {@code buildRowViewTypes} honours {@code FeedUfiModuleGate}:
+ *  1. Skips {@code LITHO_COALESCED_MEDIA} (which embeds the footer inside the media Litho row)
+ *     when standalone View UFI is active.
+ *  2. Emits a standalone {@code media_ufi} row right before {@code LITHO_COALESCED_FOOTER}.
+ *
+ * Returns {@code true} only when both injections succeed; callers must NOT widen
+ * {@code FeedUfiModuleGate} beyond {@code "feed_timeline"} if this returns {@code false}.
+ */
+private fun BytecodePatchContext.hookLegacyMediaBinderGroupForStandaloneUfi(
+    mediaType: String,
+    gate: MutableMethod,
+    viewVariantField: FieldReference,
+): Boolean {
+    val legacyBind = LegacyMediaBinderGroupBindFingerprint.methodOrNull ?: return false
+    val rowEnumClinit = FeedRowViewTypeEnumClinitFingerprint.methodOrNull ?: return false
+    val rowTypeEnumClass = rowEnumClinit.definingClass
+
+    // 1. Resolve enum constants ("media_ufi", "LITHO_COALESCED_MEDIA", "LITHO_COALESCED_FOOTER").
+    var mediaUfiField: FieldReference? = null
+    var coalescedMediaField: FieldReference? = null
+    var coalescedFooterField: FieldReference? = null
+    var lastEnumLabel: String? = null
+    for (insn in rowEnumClinit.instructions) {
+        when (val ref = insn.refOrNull()) {
+            is StringReference -> lastEnumLabel = ref.string
+            is FieldReference -> if (insn.opcode == Opcode.SPUT_OBJECT &&
+                ref.definingClass == rowTypeEnumClass && ref.type == rowTypeEnumClass
+            ) {
+                when (lastEnumLabel) {
+                    "media_ufi" -> mediaUfiField = ref
+                    "LITHO_COALESCED_MEDIA" -> coalescedMediaField = ref
+                    "LITHO_COALESCED_FOOTER" -> coalescedFooterField = ref
+                }
+            }
+        }
+    }
+    val mediaUfiEnum = mediaUfiField ?: return false
+    val coalescedMediaEnum = coalescedMediaField ?: return false
+    val coalescedFooterEnum = coalescedFooterField ?: return false
+
+    // 2. Resolve FeedUfiModuleGate factory, GraphQL wrapper constructor, and Media->GraphQLData call.
+    val gateClassType = gate.definingClass
+    val wrapperType = gate.params[0]
+    val gateFactory = classDefBy(gateClassType).methods.firstOrNull {
+        AccessFlags.STATIC.isSet(it.accessFlags) &&
+            it.params == listOf(USER_SESSION) && it.returnType == gateClassType
+    } ?: return false
+    val wrapperCtor = classDefByOrNull(wrapperType)?.methods?.firstOrNull {
+        it.name == "<init>" && it.params.size == 1
+    } ?: return false
+
+    var mediaGraphQlMethod: MethodReference? = null
+    var mediaGraphQlSchemaId: Int? = null
+    var mediaGraphQlSchemaName: String? = null
+    classDefForEach { cls ->
+        if (mediaGraphQlMethod != null || cls.type.startsWith("Lcom/feurstagram/")) return@classDefForEach
+        for (m in cls.methods) {
+            if (mediaGraphQlMethod != null) break
+            val insns = m.implementation?.instructions?.toList() ?: continue
+            for (i in insns.indices) {
+                val mr = insns[i].refOrNull() as? MethodReference ?: continue
+                if (mr.definingClass != gateClassType || mr.name != gate.name || mr.paramTypes != gate.params) continue
+                val graphQlIdx = (i - 1 downTo maxOf(0, i - 16)).firstOrNull { j ->
+                    val ref = insns[j].refOrNull() as? MethodReference
+                    if (ref == null || ref.definingClass != mediaType ||
+                        ref.paramTypes != listOf("I", "Ljava/lang/String;") ||
+                        ref.returnType != "Lcom/facebook/graphql/modelutil/GraphQLData;"
+                    ) return@firstOrNull false
+                    // Require the GraphQLData result to be passed directly into wrapperType.<init>
+                    // (not an outer fragment that later calls Gqb(...) to extract a sub-fragment).
+                    val moveRes = insns.getOrNull(j + 1)
+                    val newWrap = insns.getOrNull(j + 2)
+                    val initWrap = insns.getOrNull(j + 3)
+                    moveRes?.opcode == Opcode.MOVE_RESULT_OBJECT &&
+                        newWrap?.opcode == Opcode.NEW_INSTANCE &&
+                        (newWrap.refOrNull() as? TypeReference)?.type == wrapperType &&
+                        initWrap?.opcode == Opcode.INVOKE_DIRECT &&
+                        (initWrap.refOrNull() as? MethodReference)?.let { initRef ->
+                            initRef.definingClass == wrapperType && initRef.name == "<init>"
+                        } == true &&
+                        (initWrap as? FiveRegisterInstruction)?.registerD == (moveRes as OneRegisterInstruction).registerA
+                } ?: continue
+                val gqInsn = insns[graphQlIdx] as? FiveRegisterInstruction ?: continue
+                val idReg = gqInsn.registerD
+                val strReg = gqInsn.registerE
+                val schemaId = (graphQlIdx - 1 downTo maxOf(0, graphQlIdx - 8)).firstNotNullOfOrNull { j ->
+                    val cand = insns[j]
+                    if (cand is NarrowLiteralInstruction && cand is OneRegisterInstruction && cand.registerA == idReg) {
+                        cand.narrowLiteral
+                    } else null
+                } ?: continue
+                val schemaName = (graphQlIdx - 1 downTo 0).firstNotNullOfOrNull { j ->
+                    val cand = insns[j]
+                    val sRef = cand.refOrNull() as? StringReference
+                    if (sRef != null && cand is OneRegisterInstruction && cand.registerA == strReg) {
+                        sRef.string
+                    } else null
+                } ?: if (insns.any { (it.refOrNull() as? StringReference)?.string == "itas-android" }) {
+                    "itas-android"
+                } else null
+                if (schemaName != null) {
+                    mediaGraphQlMethod = insns[graphQlIdx].refOrNull() as MethodReference
+                    mediaGraphQlSchemaId = schemaId
+                    mediaGraphQlSchemaName = schemaName
+                    break
+                }
+            }
+        }
+    }
+    val graphQlMethod = mediaGraphQlMethod ?: return false
+    val schemaId = mediaGraphQlSchemaId ?: return false
+    val schemaName = mediaGraphQlSchemaName ?: return false
+
+    // 3. Locate MediaBinderGroup.buildRowViewTypes and its coalesced-media / coalesced-footer calls.
+    val buildRowViewTypes = mutableClassDefBy(legacyBind.definingClass).methods.firstOrNull {
+        it.name == "buildRowViewTypes" && it.params.size == 3 && it.returnType == "V"
+    } ?: return false
+    val code = buildRowViewTypes.instructions.toList()
+
+    fun methodReadsEnum(mr: MethodReference, target: FieldReference): Boolean {
+        val def = classDefByOrNull(mr.definingClass)?.methods?.firstOrNull {
+            it.name == mr.name && it.params == mr.paramTypes && it.returnType == mr.returnType
+        } ?: return false
+        return def.implementation?.instructions?.any { insn ->
+            insn.opcode == Opcode.SGET_OBJECT && (insn.refOrNull() as? FieldReference)?.let { f ->
+                f.definingClass == target.definingClass && f.name == target.name
+            } == true
+        } == true
+    }
+
+    val coalescedMediaCallIdx = code.indices.firstOrNull { i ->
+        val insn = code[i]
+        val mr = if (insn.opcode == Opcode.INVOKE_VIRTUAL) insn.refOrNull() as? MethodReference else null
+        mr != null && mr.returnType == "V" && mr.paramTypes.size == 4 &&
+            mr.paramTypes[1] == mediaType && methodReadsEnum(mr, coalescedMediaEnum)
+    } ?: return false
+
+    val coalescedFooterCallIdx = code.indices.firstOrNull { i ->
+        val insn = code[i]
+        val mr = if (insn.opcode == Opcode.INVOKE_VIRTUAL) insn.refOrNull() as? MethodReference else null
+        mr != null && mr.returnType == "V" && mr.paramTypes.size == 4 &&
+            mr.paramTypes[1] == mediaType &&
+            methodReadsEnum(mr, coalescedFooterEnum) && !methodReadsEnum(mr, coalescedMediaEnum)
+    } ?: return false
+
+    if (coalescedFooterCallIdx <= coalescedMediaCallIdx) return false
+
+    val footerCall = code[coalescedFooterCallIdx] as? FiveRegisterInstruction ?: return false
+    val footerCallRef = code[coalescedFooterCallIdx].refOrNull() as? MethodReference ?: return false
+    val rowBuilderType = footerCallRef.paramTypes[0]
+    val mediaStateType = footerCallRef.paramTypes[2]
+    val footerModelType = footerCallRef.paramTypes[3]
+    val rowBuilderReg = footerCall.registerD
+    val mediaReg = footerCall.registerE
+    val mediaStateReg = footerCall.registerF
+
+    // Resolve helper (LX/08xX; / LX/0A1O;) from the static footer-args call right before A07.
+    val footerArgsIdx = (coalescedFooterCallIdx - 1 downTo maxOf(0, coalescedFooterCallIdx - 8)).firstOrNull { i ->
+        val mr = if (code[i].opcode == Opcode.INVOKE_STATIC) code[i].refOrNull() as? MethodReference else null
+        mr != null && mr.returnType == footerModelType && mr.paramTypes.size == 4 &&
+            mr.paramTypes[0] == mediaType && mr.paramTypes[1] == mediaStateType
+    } ?: return false
+    val footerArgsCall = code[footerArgsIdx] as? FiveRegisterInstruction ?: return false
+    val footerArgsRef = code[footerArgsIdx].refOrNull() as MethodReference
+    val helperType = footerArgsRef.paramTypes[2]
+    val helperReg = footerArgsCall.registerE
+
+    // Resolve registers & skip branch right before the coalesced-media call (A08).
+    val coalescedArgsIdx = (coalescedMediaCallIdx - 1 downTo maxOf(0, coalescedMediaCallIdx - 8)).firstOrNull { i ->
+        val mr = if (code[i].opcode == Opcode.INVOKE_STATIC) code[i].refOrNull() as? MethodReference else null
+        mr != null && mr.definingClass == footerArgsRef.definingClass &&
+            mr.name == footerArgsRef.name && mr.paramTypes == footerArgsRef.paramTypes
+    } ?: return false
+    val coalescedArgsCall = code[coalescedArgsIdx] as? FiveRegisterInstruction ?: return false
+    val coalescedMediaObjReg = coalescedArgsCall.registerC
+    val coalescedHelperReg = coalescedArgsCall.registerE
+
+    val ifNezIdx = (coalescedArgsIdx - 1 downTo maxOf(0, coalescedArgsIdx - 8)).firstOrNull { i ->
+        code[i].opcode == Opcode.IF_NEZ && i > 0 &&
+            code[i - 1].opcode == Opcode.IGET_BOOLEAN &&
+            (code[i - 1].refOrNull() as? FieldReference)?.definingClass == mediaStateType
+    } ?: return false
+    val ifNezInsn = code[ifNezIdx]
+    val skipReg = (ifNezInsn as? OneRegisterInstruction)?.registerA ?: return false
+    val skipTargetInsn = (ifNezInsn as? BuilderOffsetInstruction)?.target?.location?.instruction ?: return false
+
+    if (maxOf(
+            rowBuilderReg,
+            helperReg,
+            mediaReg,
+            mediaStateReg,
+            coalescedHelperReg,
+            coalescedMediaObjReg,
+            skipReg,
+        ) >= 16
+    ) {
+        return false
+    }
+
+    // 4. Resolve helper fields (UserSession, InsightsHost), getModuleName(), addRow(), and MediaState ordinal recorder.
+    val helperCls = classDefByOrNull(helperType) ?: return false
+    val sessionField = helperCls.fields.firstOrNull {
+        !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == USER_SESSION
+    } ?: return false
+    val addRowStaticMethod = helperCls.methods.firstOrNull {
+        AccessFlags.STATIC.isSet(it.accessFlags) && it.returnType == "V" &&
+            it.params == listOf(rowBuilderType, rowTypeEnumClass, helperType, "Ljava/lang/Object;", "Ljava/lang/Object;")
+    } ?: return false
+
+    var insightsHostField: FieldReference? = null
+    var moduleNameMethod: MethodReference? = null
+    var moduleNameInvokeOp = "invoke-interface"
+    for (i in 0 until code.size - 1) {
+        if (code[i].opcode != Opcode.IGET_OBJECT) continue
+        val f = code[i].refOrNull() as? FieldReference ?: continue
+        if (f.definingClass != helperType) continue
+        val next = code[i + 1]
+        val mr = next.refOrNull() as? MethodReference ?: continue
+        if (mr.name == "getModuleName" && mr.paramTypes.isEmpty() && mr.returnType == "Ljava/lang/String;") {
+            insightsHostField = f
+            moduleNameMethod = mr
+            moduleNameInvokeOp = if (next.opcode == Opcode.INVOKE_INTERFACE) "invoke-interface" else "invoke-virtual"
+            break
+        }
+    }
+    val hostField = insightsHostField ?: return false
+    val getModuleMethod = moduleNameMethod ?: return false
+
+    val recordOrdinalMethod = (0 until code.size - 2).firstNotNullOfOrNull { i ->
+        val mr = code[i].refOrNull() as? MethodReference
+        if (mr != null && mr.definingClass == "Ljava/lang/Enum;" && mr.name == "ordinal") {
+            (i + 1..minOf(code.size - 1, i + 4)).firstNotNullOfOrNull { j ->
+                val cand = if (code[j].opcode == Opcode.INVOKE_VIRTUAL) code[j].refOrNull() as? MethodReference else null
+                if (cand != null && cand.definingClass == mediaStateType &&
+                    cand.paramTypes == listOf("I") && cand.returnType == "V"
+                ) cand else null
+            }
+        } else null
+    }
+
+    // 5. Add static helper bridges on FeedUfiModuleGate's class so buildRowViewTypes stays minimal and register-safe.
+    val schemaIdHex = if (schemaId < 0) "-0x${(-schemaId.toLong()).toString(16)}" else "0x${schemaId.toString(16)}"
+    val gateOwner = mutableClassDefBy(gateClassType)
+    gateOwner.addBridge(
+        "feurShouldEmitStandaloneViewUfi",
+        listOf(helperType, mediaType),
+        "Z",
+        registers = 5,
+        """
+            if-eqz p0, :not_view
+            if-eqz p1, :not_view
+            invoke-static { }, $UI->isEnabled()Z
+            move-result v0
+            if-eqz v0, :not_view
+            iget-object v0, p0, ${sessionField.definingClass}->${sessionField.name}:$USER_SESSION
+            invoke-static { v0 }, $gateClassType->${gateFactory.name}($USER_SESSION)$gateClassType
+            move-result-object v0
+            const v1, $schemaIdHex
+            const-string v2, "$schemaName"
+            invoke-virtual { p1, v1, v2 }, $mediaType->${graphQlMethod.name}(ILjava/lang/String;)${graphQlMethod.returnType}
+            move-result-object v1
+            new-instance v2, $wrapperType
+            invoke-direct { v2, v1 }, $wrapperType-><init>(${wrapperCtor.params[0]})V
+            iget-object v1, p0, ${hostField.definingClass}->${hostField.name}:${hostField.type}
+            $moduleNameInvokeOp { v1 }, ${getModuleMethod.definingClass}->getModuleName()Ljava/lang/String;
+            move-result-object v1
+            invoke-virtual { v0, v2, v1 }, $gateClassType->${gate.name}(${wrapperType}Ljava/lang/String;)Ljava/lang/Integer;
+            move-result-object v0
+            sget-object v1, ${viewVariantField.definingClass}->${viewVariantField.name}:Ljava/lang/Integer;
+            if-ne v0, v1, :not_view
+            const/4 v0, 0x1
+            return v0
+            :not_view
+            const/4 v0, 0x0
+            return v0
+        """,
+        AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+    )
+
+    val recordOrdinalSmali = if (recordOrdinalMethod != null) {
+        """
+            invoke-virtual { v0 }, Ljava/lang/Enum;->ordinal()I
+            move-result v0
+            invoke-virtual { p3, v0 }, $mediaStateType->${recordOrdinalMethod.name}(I)V
+        """.trimIndent()
+    } else ""
+
+    gateOwner.addBridge(
+        "feurMaybeAddStandaloneViewUfi",
+        listOf(rowBuilderType, helperType, mediaType, mediaStateType),
+        "V",
+        registers = 5,
+        """
+            invoke-static { p1, p2 }, $gateClassType->feurShouldEmitStandaloneViewUfi($helperType$mediaType)Z
+            move-result v0
+            if-eqz v0, :done
+            sget-object v0, ${mediaUfiEnum.definingClass}->${mediaUfiEnum.name}:$rowTypeEnumClass
+            invoke-static { p0, v0, p1, p2, p3 }, $helperType->${addRowStaticMethod.name}(${rowBuilderType}${rowTypeEnumClass}${helperType}Ljava/lang/Object;Ljava/lang/Object;)V
+            $recordOrdinalSmali
+            :done
+            return-void
+        """,
+        AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+    )
+
+    // 6. Patch buildRowViewTypes in reverse index order:
+    //    (a) emit media_ufi right before LITHO_COALESCED_FOOTER (A07),
+    //    (b) bypass LITHO_COALESCED_MEDIA (A08) so single-media posts also go through the standalone UFI path.
+    buildRowViewTypes.addInstructions(
+        coalescedFooterCallIdx,
+        """
+            invoke-static { v$rowBuilderReg, v$helperReg, v$mediaReg, v$mediaStateReg }, $gateClassType->feurMaybeAddStandaloneViewUfi($rowBuilderType$helperType$mediaType$mediaStateType)V
+        """.trimIndent(),
+    )
+
+    buildRowViewTypes.addInstructionsWithLabels(
+        ifNezIdx + 1,
+        """
+            invoke-static { v$coalescedHelperReg, v$coalescedMediaObjReg }, $gateClassType->feurShouldEmitStandaloneViewUfi($helperType$mediaType)Z
+            move-result v$skipReg
+            if-nez v$skipReg, :feur_skip_coalesced
+        """.trimIndent(),
+        ExternalLabel("feur_skip_coalesced", skipTargetInsn),
+    )
+
+    return true
 }
 
 private fun BytecodePatchContext.hookPostOverflowMenu(mediaType: String, carouselField: FieldReference?) {
